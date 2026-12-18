@@ -103,7 +103,8 @@ patches.append((web, """    const admission = admitted === undefined
       })
       : { peer: admitted }
     /* """ + marker + """ — a rejected exchange borrows the owner Peer. */
-    const admission = 'rejection' in provider ? { peer: this.owner.connection.browserPeer } : provider"""))
+    const admission: { peer: PeerScope } | { rejection: 401 | 403 | 503 } =
+      'rejection' in provider ? { peer: this.owner.connection.browserPeer } : provider"""))
 
 sources = {}
 missing = []
