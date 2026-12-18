@@ -47,15 +47,32 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Apply fix 1/2 (disable browser authentication)
+        env:
+          DSH_REPO_ROOT: ${{ github.workspace }}
+        run: bash .github/scripts/1.sh
+
       - name: Build
         run: pnpm run build
+
+      - name: Apply fix 2/2 (LAN fixes on build output)
+        env:
+          # 让 2.sh 定位到本工作区，而不是它默认的 /usr/.vum/deepseek-harness
+          DSH_MONOREPO: ${{ github.workspace }}
+          # cordis.patch.yml 属于部署侧配置，写到临时目录，不混进产物
+          DSH_HOME: ${{ runner.temp }}/dsh-home
+        run: |
+          bash .github/scripts/2.sh --no-restart
+          # 补丁留下的 *.dsh-orig 备份不打包
+          find apps packages -name '*.dsh-orig' -delete 2>/dev/null || true
 
       - name: Package build output
         run: |
           mkdir -p release
-          tar -czf release/dsh-build.tar.gz \
+          tar -czf "$RUNNER_TEMP/dsh-build.tar.gz" \
             --exclude='node_modules' \
-            apps packages native release 2>/dev/null || true
+            apps packages native 2>/dev/null || true
+          mv "$RUNNER_TEMP/dsh-build.tar.gz" release/dsh-build.tar.gz
 
           ls -lh release
           find apps packages -maxdepth 3 -type d -name dist 2>/dev/null | head -50
