@@ -17,6 +17,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      # 创建 Release 并上传资产需要写权限
+      contents: write
 
     steps:
       - name: Checkout
@@ -66,3 +69,21 @@ jobs:
           path: release/dsh-build.tar.gz
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 每个提交一个 tag；重跑同一提交时覆盖资产而不是报错
+          TAG="build-${GITHUB_SHA:0:7}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/dsh-build.tar.gz \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release/dsh-build.tar.gz \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "DSH build ${GITHUB_SHA:0:7}" \
+              --notes "Automated build of ${GITHUB_SHA}: $(git log -1 --pretty=%s)"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets
