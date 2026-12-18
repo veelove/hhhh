@@ -88,7 +88,7 @@ jobs:
       PACKAGE_SOURCE_REF: ${{ inputs.source_ref }}
       PACKAGE_TEST_RELEASE_ID: ${{ inputs.test_release_id }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         id: checkout
         with:
           persist-credentials: false
@@ -161,7 +161,7 @@ jobs:
       DESKTOP_PACKAGE_RUNNER: ${{ needs.package.outputs.runner-name }}
       DESKTOP_ARCHIVE_NAME: linux-x64-${{ inputs.preset }}-${{ inputs.update_channel }}-${{ github.run_id }}-${{ needs.package.outputs.attempt }}.zip
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           path: artifact-archiver
