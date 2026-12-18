@@ -1,0 +1,3 @@
+- button "持久终端"
+- status
+- switch "启用 持久终端"
