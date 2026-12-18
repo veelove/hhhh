@@ -8,12 +8,16 @@
 #     `webserver/authorize` and `admit()`, both returning a PeerAdmission:
 #     either `{ peer }` or `{ rejection }`.
 #
-# So the whole patch is two branches in `packages/client/connection/src/rpc-host.ts`:
-# a request that fails the credential exchange borrows Connection's owner Peer
-# (`browserPeer`) instead of being denied with 401. The Host/Origin trust fence
-# (`isTrustedRequest`) is untouched, so DNS-rebinding and cross-site defenses
-# still apply. The provider is still called, which keeps device binding and
-# login bookkeeping running.
+# So the whole patch is three call sites:
+#   1-2. `packages/client/connection/src/rpc-host.ts` — `webserver/authorize`
+#        and `admit()` borrow Connection's owner Peer (`browserPeer`) instead of
+#        denying a request whose credential exchange failed.
+#   3.   `packages/client/remote-connection/src/index.ts` — the exact `/` route
+#        calls the provider registry directly (bypassing the hook above) and
+#        renders the login page on rejection; it takes the owner Peer instead.
+#
+# The Host/Origin trust fence (`isTrustedRequest`) is untouched, so DNS-rebinding
+# and cross-site defenses still apply.
 #
 # Idempotent: the sentinel file at the repo root short-circuits a second run.
 # Usage: DSH_REPO_ROOT=<repo> bash 1-disable-browser-auth.sh
@@ -34,74 +38,101 @@ else
   exit 2
 fi
 
-TARGET="${REPO_ROOT}/packages/client/connection/src/rpc-host.ts"
+HOST_TARGET="${REPO_ROOT}/packages/client/connection/src/rpc-host.ts"
+WEB_TARGET="${REPO_ROOT}/packages/client/remote-connection/src/index.ts"
 SENTINEL="${REPO_ROOT}/.ci-disable-browser-auth.sentinel"
 
 log() { printf '[disable-browser-auth] %s\n' "$*" >&2; }
 
 log "repo root: ${REPO_ROOT}"
 
-if [[ ! -f "${TARGET}" ]]; then
-  log "missing ${TARGET} — this script targets deepseek-harness v0.3.0-rc.4"
-  exit 1
-fi
+for file in "${HOST_TARGET}" "${WEB_TARGET}"; do
+  if [[ ! -f "${file}" ]]; then
+    log "missing ${file} — this script targets deepseek-harness v0.3.0-rc.4"
+    exit 1
+  fi
+done
 
-if grep -q 'CI: browser authentication disabled' "${TARGET}"; then
+if grep -q 'CI: browser authentication disabled' "${HOST_TARGET}" \
+  && grep -q 'CI: browser authentication disabled' "${WEB_TARGET}"; then
   log "already patched; nothing to do"
   : > "${SENTINEL}"
   exit 0
 fi
 
-log "applying patch to ${TARGET}"
+log "applying patches"
 
-TARGET="${TARGET}" python3 - <<'PY'
+HOST_TARGET="${HOST_TARGET}" WEB_TARGET="${WEB_TARGET}" python3 - <<'PY'
 import os
 import sys
 
-path = os.environ["TARGET"]
-src = open(path, encoding="utf-8").read()
 marker = "CI: browser authentication disabled"
 
+# (path, old block, new block)
+patches = []
+
+host = os.environ["HOST_TARGET"]
+web = os.environ["WEB_TARGET"]
+
 # 1. `webserver/authorize`: keep the provider call, drop the deny branch.
-authorize_old = """      const admission = this.authentication.authenticate(facts)
+patches.append((host, """      const admission = this.authentication.authenticate(facts)
       return 'rejection' in admission
         ? { kind: 'deny', status: admission.rejection }
-        : { kind: 'allow', peer: admission.peer }"""
-authorize_new = """      const admission = this.authentication.authenticate(facts)
+        : { kind: 'allow', peer: admission.peer }""", """      const admission = this.authentication.authenticate(facts)
       /* """ + marker + """ — a rejected exchange borrows the owner Peer. */
       return 'rejection' in admission
         ? { kind: 'allow', peer: this.browserPeer }
-        : { kind: 'allow', peer: admission.peer }"""
+        : { kind: 'allow', peer: admission.peer }"""))
 
 # 2. `admit()`: same shape for callers that ask Connection directly.
-admit_old = """    if (this.disposed) return { rejection: 401 }
-    return this.authentication.authenticate(request)"""
-admit_new = """    if (this.disposed) return { rejection: 401 }
+patches.append((host, """    if (this.disposed) return { rejection: 401 }
+    return this.authentication.authenticate(request)""", """    if (this.disposed) return { rejection: 401 }
     const admission = this.authentication.authenticate(request)
     /* """ + marker + """ — a rejected exchange borrows the owner Peer. */
-    return 'rejection' in admission ? { peer: this.browserPeer } : admission"""
+    return 'rejection' in admission ? { peer: this.browserPeer } : admission"""))
 
+# 3. The exact `/` route asks the provider registry directly.
+patches.append((web, """    const admission = admitted === undefined
+      ? this.owner.connection.authentication.authenticate({
+        headers: request.headers, method: request.method, url: request.url, signal: AbortSignal.any([signal, reading]),
+      })
+      : { peer: admitted }""", """    const provider = admitted === undefined
+      ? this.owner.connection.authentication.authenticate({
+        headers: request.headers, method: request.method, url: request.url, signal: AbortSignal.any([signal, reading]),
+      })
+      : { peer: admitted }
+    /* """ + marker + """ — a rejected exchange borrows the owner Peer. */
+    const admission = 'rejection' in provider ? { peer: this.owner.connection.browserPeer } : provider"""))
+
+sources = {}
 missing = []
-for old, new in ((authorize_old, authorize_new), (admit_old, admit_new)):
+for path, old, new in patches:
+    src = sources.get(path)
+    if src is None:
+        src = open(path, encoding="utf-8").read()
     if old in src:
         src = src.replace(old, new, 1)
+        sources[path] = src
     else:
-        missing.append(old.splitlines()[0].strip())
+        missing.append((path, old.splitlines()[0].strip()))
 
 if missing:
     print("[disable-browser-auth] upstream shape changed, cannot patch:", file=sys.stderr)
-    for line in missing:
-        print("  missing:", line, file=sys.stderr)
+    for path, line in missing:
+        print("  missing in", os.path.relpath(path), "->", line, file=sys.stderr)
     sys.exit(1)
 
-open(path, "w", encoding="utf-8").write(src)
-print("[disable-browser-auth] patched 2 admission branches", file=sys.stderr)
+for path, src in sources.items():
+    open(path, "w", encoding="utf-8").write(src)
+print("[disable-browser-auth] patched", len(patches), "admission call sites", file=sys.stderr)
 PY
 
-if ! grep -q 'CI: browser authentication disabled' "${TARGET}"; then
-  log "patch verification failed"
-  exit 1
-fi
+for file in "${HOST_TARGET}" "${WEB_TARGET}"; do
+  if ! grep -q 'CI: browser authentication disabled' "${file}"; then
+    log "patch verification failed for ${file}"
+    exit 1
+  fi
+done
 
 : > "${SENTINEL}"
 log "patch applied"
