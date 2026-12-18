@@ -50,21 +50,41 @@ jobs:
       - name: Apply fix 1/2 (disable browser authentication)
         env:
           DSH_REPO_ROOT: ${{ github.workspace }}
-        run: bash .github/scripts/1.sh
+        run: bash .github/scripts/1-disable-browser-auth.sh
 
       - name: Build
         run: pnpm run build
 
       - name: Apply fix 2/2 (LAN fixes on build output)
         env:
-          # 让 2.sh 定位到本工作区，而不是它默认的 /usr/.vum/deepseek-harness
+          # 让脚本定位到本工作区，而不是它默认的 /usr/.vum/deepseek-harness
           DSH_MONOREPO: ${{ github.workspace }}
           # cordis.patch.yml 属于部署侧配置，写到临时目录，不混进产物
           DSH_HOME: ${{ runner.temp }}/dsh-home
         run: |
-          bash .github/scripts/2.sh --no-restart
+          bash .github/scripts/2-web-lan-fixes.sh --no-restart
           # 补丁留下的 *.dsh-orig 备份不打包
           find apps packages -name '*.dsh-orig' -delete 2>/dev/null || true
+
+      - name: Smoke test (root served without login)
+        run: |
+          set -uo pipefail
+          pnpm dsh web --no-open --port 3099 > "$RUNNER_TEMP/web.log" 2>&1 &
+          WEB_PID=$!
+          code=""
+          for _ in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3099/ || true)"
+            [ "$code" = "200" ] && break
+            sleep 2
+          done
+          kill "$WEB_PID" 2>/dev/null || true
+          echo "GET / -> ${code:-none}"
+          if [ "$code" != "200" ]; then
+            echo "::group::dsh web log"
+            tail -60 "$RUNNER_TEMP/web.log" || true
+            echo "::endgroup::"
+            exit 1
+          fi
 
       - name: Package build output
         run: |
