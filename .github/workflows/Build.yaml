@@ -1,0 +1,69 @@
+name: Build DSH
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+env:
+  DSH_BUILD_CLIENT_PROFILE: official
+  # 降低并发，避免内存峰值
+  DSH_GATE_CONCURRENCY: "1"
+  DSH_PUBLINT_CONCURRENCY: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          check-latest: true
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+
+      - name: Show versions
+        run: |
+          node -v
+          pnpm -v
+          pnpm list typescript || true
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Package build output
+        run: |
+          mkdir -p release
+          tar -czf release/dsh-build.tar.gz \
+            --exclude='node_modules' \
+            apps packages native release 2>/dev/null || true
+
+          ls -lh release
+          find apps packages -maxdepth 3 -type d -name dist 2>/dev/null | head -50
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-build-${{ github.sha }}
+          path: |
+            release/dsh-build.tar.gz
+            apps/**/dist
+            packages/**/dist
+          if-no-files-found: warn
+          retention-days: 30
