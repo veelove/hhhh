@@ -61,9 +61,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dsh-build-${{ github.sha }}
-          path: |
-            release/dsh-build.tar.gz
-            apps/**/dist
-            packages/**/dist
+          # 只上传打包好的 tar：apps/**/dist 这类 glob 会跟随 pnpm 在
+          # node_modules 里创建的符号链接环，触发 ELOOP 上传失败。
+          path: release/dsh-build.tar.gz
           if-no-files-found: warn
           retention-days: 30
