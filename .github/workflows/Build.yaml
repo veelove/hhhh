@@ -77,14 +77,13 @@ jobs:
             [ "$code" = "200" ] && break
             sleep 2
           done
-          kill "$WEB_PID" 2>/dev/null || true
           echo "GET / -> ${code:-none}"
-          if [ "$code" != "200" ]; then
-            echo "::group::dsh web log"
-            tail -60 "$RUNNER_TEMP/web.log" || true
-            echo "::endgroup::"
-            exit 1
-          fi
+          curl -s -i http://127.0.0.1:3099/ | head -20 || true
+          kill "$WEB_PID" 2>/dev/null || true
+          echo "::group::dsh web log"
+          tail -60 "$RUNNER_TEMP/web.log" || true
+          echo "::endgroup::"
+          [ "$code" = "200" ] || exit 1
 
       - name: Package build output
         run: |
