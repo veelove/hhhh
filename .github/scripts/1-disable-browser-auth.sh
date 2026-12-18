@@ -91,12 +91,13 @@ patches.append((host, """    if (this.disposed) return { rejection: 401 }
     /* """ + marker + """ — a rejected exchange borrows the owner Peer. */
     return 'rejection' in admission ? { peer: this.browserPeer } : admission"""))
 
-# 3. The exact `/` route asks the provider registry directly.
+# 3. The exact `/` route asks the provider registry directly. The annotation
+#    keeps `provider.rejection` typed as 401 | 403 | 503 for the caller below.
 patches.append((web, """    const admission = admitted === undefined
       ? this.owner.connection.authentication.authenticate({
         headers: request.headers, method: request.method, url: request.url, signal: AbortSignal.any([signal, reading]),
       })
-      : { peer: admitted }""", """    const provider = admitted === undefined
+      : { peer: admitted }""", """    const provider: { peer: PeerScope } | { rejection: 401 | 403 | 503 } = admitted === undefined
       ? this.owner.connection.authentication.authenticate({
         headers: request.headers, method: request.method, url: request.url, signal: AbortSignal.any([signal, reading]),
       })
