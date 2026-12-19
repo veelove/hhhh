@@ -61,6 +61,8 @@ jobs:
           DSH_MONOREPO: ${{ github.workspace }}
           # cordis.patch.yml 属于部署侧配置，写到临时目录，不混进产物
           DSH_HOME: ${{ runner.temp }}/dsh-home
+          # v0.3.0-rc.4 拒绝通配地址，冒烟测试固定回环；部署时用宿主自己的 LAN IP
+          DSH_WEB_HOST: 127.0.0.1
         run: |
           bash .github/scripts/2-web-lan-fixes.sh --no-restart
           # 补丁留下的 *.dsh-orig 备份不打包

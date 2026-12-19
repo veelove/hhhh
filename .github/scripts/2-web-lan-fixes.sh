@@ -4,7 +4,7 @@
 #
 # This is the monorepo-aware rewrite of the original npx-cache-flavoured script.
 # The four patches remain:
-#   1. cordis.patch.yml  — webserver 0.0.0.0 bind (CLI --host is hard-blocked)
+#   1. cordis.patch.yml  — bind one concrete LAN address (CLI --host and wildcard 0.0.0.0 are both blocked)
 #   2. index.html        — crypto.randomUUID polyfill (insecure-context LAN)
 #   3. lib/index.js      — privileged-method fence uses deployment trustedHosts
 #   4. lib/client.js     — isLoopback forced true (client-side page-mode gate)
@@ -145,23 +145,45 @@ find_index_html() {
 }
 
 # ============================================================================
-step "1/4  cordis.patch.yml (webserver 0.0.0.0 bind)"
+step "1/4  cordis.patch.yml (webserver bind on one concrete interface)"
 mkdir -p "$PROFILE_DIR"
+# v0.3.0-rc.4 rejects wildcard binds at schema load ("binding every interface
+# would expose remote code execution to the network"), so resolve one concrete
+# address: DSH_WEB_HOST wins, otherwise the first non-loopback IPv4 of this box.
+WEB_HOST="${DSH_WEB_HOST:-}"
+if [ -z "$WEB_HOST" ]; then
+  WEB_HOST="$(hostname -I 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i !~ /^127\./ && $i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}')"
+fi
+if [ -z "$WEB_HOST" ]; then
+  WEB_HOST="$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)"
+fi
+if [ -z "$WEB_HOST" ]; then
+  fail "no concrete IPv4 address found; re-run with DSH_WEB_HOST=<this-host-LAN-ip>"
+  exit 1
+fi
+case "$WEB_HOST" in
+  0.0.0.0|::|'*')
+    fail "DSH_WEB_HOST=$WEB_HOST is a wildcard; use one concrete interface address"
+    exit 1
+    ;;
+esac
+ok "webserver host: $WEB_HOST"
 ENTRY_TMP="$(mktemp)"
-cat > "$ENTRY_TMP" <<'EOF'
+cat > "$ENTRY_TMP" <<EOF
 - id: webserver
   config:
-    host: '0.0.0.0'
+    host: '$WEB_HOST'
     port: !!js ctx.webStartup.port ?? 3080
 EOF
 if [ ! -f "$PATCH_FILE" ]; then
   cat > "$PATCH_FILE" <<'EOF'
-# dsh web LAN fix (dsh-web-fix-all): bind the web server on all interfaces.
-# The CLI `--host 0.0.0.0` flag is hard-blocked by a safety fence in
-# @deepseek-ai/dsh-web-app/lib/startup.js, so the host is overridden here
-# instead. Keep port driven by --port / the bundle default (3080).
-# NOTE: this exposes an agent GUI with remote code execution to the whole
-# network — restrict access at the firewall/NAT layer.
+# dsh web LAN fix (dsh-web-fix-all): bind the web server on one LAN interface.
+# The CLI `--host` flag is hard-blocked by a safety fence, and a wildcard
+# (0.0.0.0) is rejected at load by v0.3.0-rc.4, so the concrete address of this
+# host is written here instead. Keep port driven by --port / the bundle
+# default (3080).
+# NOTE: this exposes an agent GUI with remote code execution to that network —
+# restrict access at the firewall/NAT layer.
 EOF
   cat "$ENTRY_TMP" >> "$PATCH_FILE"
   ok "created $PATCH_FILE"
@@ -169,6 +191,11 @@ else
   # repair the known stray-leading-char corruption ("i# comment" on a line start)
   if grep -q '^i#' "$PATCH_FILE"; then
     sed -i 's/^i#/#/' "$PATCH_FILE" && ok "repaired stray leading 'i' on comment line(s)"
+  fi
+  # v0.1.x recipes wrote 0.0.0.0, which v0.3.0-rc.4 refuses to load
+  if grep -q "host: '0\.0\.0\.0'" "$PATCH_FILE"; then
+    sed -i "s/host: '0\.0\.0\.0'/host: '$WEB_HOST'/" "$PATCH_FILE" \
+      && ok "rebound webserver host 0.0.0.0 -> $WEB_HOST"
   fi
   # heal the known []-splits-document corruption: a leftover placeholder line
   # makes the appended entries a SECOND YAML document, which the dsh loader
@@ -238,10 +265,10 @@ PY
     exit 1
   fi
 else
-  if grep -q -- '- id: webserver' "$PATCH_FILE" && grep -q "host: '0.0.0.0'" "$PATCH_FILE" && ! grep -qE '^\[[[:space:]]*\]$' "$PATCH_FILE"; then
-    warn "no YAML parser available; grep check passed (webserver 0.0.0.0 present, no stray '[]' line)"
+  if grep -q -- '- id: webserver' "$PATCH_FILE" && grep -q "host: '$WEB_HOST'" "$PATCH_FILE" && ! grep -qE '^\[[[:space:]]*\]$' "$PATCH_FILE"; then
+    warn "no YAML parser available; grep check passed (webserver $WEB_HOST present, no stray '[]' line)"
   else
-    fail "cordis.patch.yml invalid (webserver 0.0.0.0 entry missing or stray '[]' placeholder)"
+    fail "cordis.patch.yml invalid (webserver $WEB_HOST entry missing or stray '[]' placeholder)"
     exit 1
   fi
 fi
@@ -377,13 +404,13 @@ done
 
 # live checks (only if a server is already listening).
 #
-# NOTE: dsh web always sits behind a browser-auth gate that demands a cookie
-# issued by the launcher URL (the one `pnpm dsh web` prints).  Plain curl
-# requests get 401 — that's expected, not a fix failure.  The checks below
-# only verify the resources exist; auth itself is the launcher's job.
+# NOTE: on an unpatched tree dsh web sits behind a browser-auth gate that
+# demands a cookie issued by the launcher URL (the one `pnpm dsh web` prints),
+# so plain curl gets 401 there.  With 1-disable-browser-auth.sh applied the
+# request is served directly.  The checks below only verify the resources exist.
 LANIP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 if ss -tln 2>/dev/null | grep -q ":$DSH_PORT "; then
-  ok "listener on 0.0.0.0:$DSH_PORT"
+  ok "listener: $(ss -tln 2>/dev/null | awk -v p=":$DSH_PORT" '$4 ~ p {print $4; exit}')"
   page_status="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DSH_PORT/")"
   printf '  page status: %s  (401 = browser-auth gate, expected without cookie)\n' "$page_status"
   if curl -s -o /tmp/_dsh_polyfill_test.html "http://127.0.0.1:$DSH_PORT/" \
