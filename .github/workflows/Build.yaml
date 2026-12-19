@@ -73,6 +73,9 @@ jobs:
           find apps packages -name '*.dsh-orig' -delete 2>/dev/null || true
 
       - name: Smoke test (root served without login)
+        env:
+          # 与上一步同源，否则 dsh 读的是 ~/.dsh，看不到 cordis.patch.yml
+          DSH_HOME: ${{ runner.temp }}/dsh-home
         run: |
           set -uo pipefail
           pnpm dsh web --no-open --port 3099 > "$RUNNER_TEMP/web.log" 2>&1 &
