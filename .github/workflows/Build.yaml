@@ -52,6 +52,11 @@ jobs:
           DSH_REPO_ROOT: ${{ github.workspace }}
         run: bash .github/scripts/1-disable-browser-auth.sh
 
+      - name: Apply fix 1b (allow 0.0.0.0 bind)
+        env:
+          DSH_REPO_ROOT: ${{ github.workspace }}
+        run: bash .github/scripts/1b-allow-wildcard-bind.sh
+
       - name: Build
         run: pnpm run build
 
@@ -61,8 +66,7 @@ jobs:
           DSH_MONOREPO: ${{ github.workspace }}
           # cordis.patch.yml 属于部署侧配置，写到临时目录，不混进产物
           DSH_HOME: ${{ runner.temp }}/dsh-home
-          # v0.3.0-rc.4 拒绝通配地址，冒烟测试固定回环；部署时用宿主自己的 LAN IP
-          DSH_WEB_HOST: 127.0.0.1
+          DSH_WEB_HOST: 0.0.0.0
         run: |
           bash .github/scripts/2-web-lan-fixes.sh --no-restart
           # 补丁留下的 *.dsh-orig 备份不打包
@@ -79,13 +83,20 @@ jobs:
             [ "$code" = "200" ] && break
             sleep 2
           done
-          echo "GET / -> ${code:-none}"
+          echo "GET 127.0.0.1/ -> ${code:-none}"
+          # 走宿主 LAN 地址再打一次：Host 不是回环，验证 wildcard 的信任栅栏补丁
+          LAN_IP="$(hostname -I | awk '{print $1}')"
+          lan="$(curl -s -o /dev/null -w '%{http_code}' "http://$LAN_IP:3099/" || true)"
+          echo "GET $LAN_IP/ -> ${lan:-none}"
+          # 监听地址应为 0.0.0.0
+          ss -tln | grep ':3099' || true
           curl -s -i http://127.0.0.1:3099/ | head -20 || true
           kill "$WEB_PID" 2>/dev/null || true
           echo "::group::dsh web log"
           tail -60 "$RUNNER_TEMP/web.log" || true
           echo "::endgroup::"
           [ "$code" = "200" ] || exit 1
+          [ "$lan" = "200" ] || exit 1
 
       - name: Package build output
         run: |

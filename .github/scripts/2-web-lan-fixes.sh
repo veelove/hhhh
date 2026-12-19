@@ -145,28 +145,12 @@ find_index_html() {
 }
 
 # ============================================================================
-step "1/4  cordis.patch.yml (webserver bind on one concrete interface)"
+step "1/4  cordis.patch.yml (webserver 0.0.0.0 bind)"
 mkdir -p "$PROFILE_DIR"
-# v0.3.0-rc.4 rejects wildcard binds at schema load ("binding every interface
-# would expose remote code execution to the network"), so resolve one concrete
-# address: DSH_WEB_HOST wins, otherwise the first non-loopback IPv4 of this box.
-WEB_HOST="${DSH_WEB_HOST:-}"
-if [ -z "$WEB_HOST" ]; then
-  WEB_HOST="$(hostname -I 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i !~ /^127\./ && $i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {print $i; exit}}')"
-fi
-if [ -z "$WEB_HOST" ]; then
-  WEB_HOST="$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)"
-fi
-if [ -z "$WEB_HOST" ]; then
-  fail "no concrete IPv4 address found; re-run with DSH_WEB_HOST=<this-host-LAN-ip>"
-  exit 1
-fi
-case "$WEB_HOST" in
-  0.0.0.0|::|'*')
-    fail "DSH_WEB_HOST=$WEB_HOST is a wildcard; use one concrete interface address"
-    exit 1
-    ;;
-esac
+# v0.3.0-rc.4 refuses a wildcard bind at config load; 1b-allow-wildcard-bind.sh
+# removes that fence at build time, so 0.0.0.0 is the default here. Override with
+# DSH_WEB_HOST=<ip> to pin one interface instead.
+WEB_HOST="${DSH_WEB_HOST:-0.0.0.0}"
 ok "webserver host: $WEB_HOST"
 ENTRY_TMP="$(mktemp)"
 cat > "$ENTRY_TMP" <<EOF
@@ -177,13 +161,12 @@ cat > "$ENTRY_TMP" <<EOF
 EOF
 if [ ! -f "$PATCH_FILE" ]; then
   cat > "$PATCH_FILE" <<'EOF'
-# dsh web LAN fix (dsh-web-fix-all): bind the web server on one LAN interface.
-# The CLI `--host` flag is hard-blocked by a safety fence, and a wildcard
-# (0.0.0.0) is rejected at load by v0.3.0-rc.4, so the concrete address of this
-# host is written here instead. Keep port driven by --port / the bundle
-# default (3080).
-# NOTE: this exposes an agent GUI with remote code execution to that network —
-# restrict access at the firewall/NAT layer.
+# dsh web LAN fix (dsh-web-fix-all): bind the web server on every interface.
+# The CLI `--host` flag is hard-blocked, so the host is overridden here instead.
+# Keep port driven by --port / the bundle default (3080).
+# NOTE: this exposes an agent GUI with remote code execution to the whole
+# network, with no authentication in front of it — restrict access at the
+# firewall/NAT layer or put an authenticating reverse proxy in front.
 EOF
   cat "$ENTRY_TMP" >> "$PATCH_FILE"
   ok "created $PATCH_FILE"
@@ -192,10 +175,10 @@ else
   if grep -q '^i#' "$PATCH_FILE"; then
     sed -i 's/^i#/#/' "$PATCH_FILE" && ok "repaired stray leading 'i' on comment line(s)"
   fi
-  # v0.1.x recipes wrote 0.0.0.0, which v0.3.0-rc.4 refuses to load
-  if grep -q "host: '0\.0\.0\.0'" "$PATCH_FILE"; then
-    sed -i "s/host: '0\.0\.0\.0'/host: '$WEB_HOST'/" "$PATCH_FILE" \
-      && ok "rebound webserver host 0.0.0.0 -> $WEB_HOST"
+  # rewrite whatever host an older run left behind (e.g. a pinned LAN IP)
+  if grep -qE "^[[:space:]]+host: '" "$PATCH_FILE" && ! grep -q "host: '$WEB_HOST'" "$PATCH_FILE"; then
+    sed -i "s|^[[:space:]]*host: '.*'|    host: '$WEB_HOST'|" "$PATCH_FILE" \
+      && ok "rebound webserver host -> $WEB_HOST"
   fi
   # heal the known []-splits-document corruption: a leftover placeholder line
   # makes the appended entries a SECOND YAML document, which the dsh loader
