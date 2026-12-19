@@ -30,8 +30,10 @@
 set -u
 
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
-PROFILE_DIR="$DSH_HOME/profiles/web"
-PATCH_FILE="$PROFILE_DIR/cordis.patch.yml"
+# Home-level patch layer: it outranks the per-profile file AND survives
+# `prepareProfile` recreating profiles/web (a fresh DSH_HOME used to wipe a
+# profile-level cordis.patch.yml before the server ever read it).
+PATCH_FILE="$DSH_HOME/cordis.patch.yml"
 # The source monorepo — the only "package install" we have here. NPX_CACHE is
 # kept as a fallback for a true installed-dsh setup; the monorepo paths take
 # priority because that's where this host actually runs the server from.
@@ -146,7 +148,7 @@ find_index_html() {
 
 # ============================================================================
 step "1/4  cordis.patch.yml (webserver 0.0.0.0 bind)"
-mkdir -p "$PROFILE_DIR"
+mkdir -p "$DSH_HOME"
 # v0.3.0-rc.4 refuses a wildcard bind at config load; 1b-allow-wildcard-bind.sh
 # removes that fence at build time, so 0.0.0.0 is the default here. Override with
 # DSH_WEB_HOST=<ip> to pin one interface instead.
